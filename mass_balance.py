@@ -1,161 +1,231 @@
+"""Mass balance calculator for steady-state, non-reacting binary mixtures.
+All compositions are mass fractions (0 to 1).
+Run: python mass_balance.py
 """
-Mass Balance Calculator
-=======================
-
-Solves steady-state, non-reacting mass balance problems for simple
-process units. Every stream has two components (for example ethanol
-and water). A stream is described by:
-
-    flow : total mass flow in kg/h (must be positive)
-    x    : mass fraction of the FIRST component, between 0 and 1
-           (the second component's fraction is simply 1 - x)
-
-The two rules used everywhere:
-    1. Total mass in  = total mass out
-    2. Mass of each component in = mass of that component out
-"""
-
+import math
 import numpy as np
+import matplotlib.pyplot as plt
 
 
-# ----------------------------------------------------------------------
-# Input checks
-# Each check raises a ValueError with a clear message if something is
-# wrong. The menu catches these errors and prints the message.
-# ----------------------------------------------------------------------
-
-def check_flow(name, flow):
-    """A flow (or amount) must be a positive number."""
-    if flow <= 0:
-        raise ValueError(f"{name} must be positive, but you entered {flow}.")
+def check_amount(value):
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError('Mass or flow must be positive and finite.')
 
 
-def check_fraction(name, x):
-    """A mass fraction must be between 0 and 1."""
-    if x < 0 or x > 1:
-        raise ValueError(
-            f"{name} must be a mass fraction between 0 and 1, but you entered {x}. "
-            f"(Tip: 40% is written as 0.40.)"
-        )
+def check_fraction(value):
+    if not 0 <= value <= 1:
+        raise ValueError('Mass fractions must be between 0 and 1.')
 
-
-def check_between(name, x, low_name, a, high_name, b):
-    """x must lie strictly between a and b (in either order)."""
-    low, high = min(a, b), max(a, b)
-    if not (low < x < high):
-        raise ValueError(
-            f"{name} ({x}) must lie between {low_name} ({a}) and {high_name} ({b}). "
-            f"You can't make a mixture outside the range of what you mix."
-        )
-
-
-# ----------------------------------------------------------------------
-# Unit operations: one function per unit
-# ----------------------------------------------------------------------
 
 def mixer(f1, x1, f2, x2):
-    """
-    Two streams in, one stream out.
-
-    Total balance:      f3 = f1 + f2
-    Component balance:  f3 * x3 = f1 * x1 + f2 * x2
-
-    Returns (f3, x3): the mixed flow and its composition.
-    """
-    check_flow("Stream 1 flow", f1)
-    check_flow("Stream 2 flow", f2)
-    check_fraction("Stream 1 fraction", x1)
-    check_fraction("Stream 2 fraction", x2)
-
-    f3 = f1 + f2
-    x3 = (f1 * x1 + f2 * x2) / f3
-    return f3, x3
+    check_amount(f1)
+    check_amount(f2)
+    check_fraction(x1)
+    check_fraction(x2)
+    total = f1 + f2
+    fraction = (f1 * x1 + f2 * x2) / total
+    return total, fraction
 
 
 def separator(feed, x_feed, x_top, x_bottom):
-    """
-    One feed in, two products out (for example a distillation column).
-    The product compositions are known; the product flows are unknown.
-
-    Unknowns: T (top flow) and B (bottom flow)
-
-        Total balance:      1 * T     + 1 * B        = feed
-        Component balance:  x_top * T + x_bottom * B = feed * x_feed
-
-    Written as a matrix equation  A @ [T, B] = b  and solved with
-    numpy.linalg.solve.
-
-    Returns (top_flow, bottom_flow).
-    """
-    check_flow("Feed flow", feed)
-    check_fraction("Feed fraction", x_feed)
-    check_fraction("Top product fraction", x_top)
-    check_fraction("Bottom product fraction", x_bottom)
-    check_between("Feed fraction", x_feed,
-                  "top fraction", x_top, "bottom fraction", x_bottom)
-
-    A = np.array([[1.0,   1.0],
+    check_amount(feed)
+    check_fraction(x_feed)
+    check_fraction(x_top)
+    check_fraction(x_bottom)
+    if not min(x_top, x_bottom) < x_feed < max(x_top, x_bottom):
+        raise ValueError('Feed fraction must be between the product fractions.')
+    A = np.array([[1, 1],
                   [x_top, x_bottom]])
-    b = np.array([feed,
-                  feed * x_feed])
-
+    b = np.array([feed, feed * x_feed])
     top, bottom = np.linalg.solve(A, b)
     return top, bottom
 
 
-def evaporator(feed, x_feed, x_product):
-    """
-    Pure water leaves as vapour, so the dissolved solid (for example
-    salt) all stays in the product.
-
-    Here x is the fraction of the SOLID (salt, sugar, ...).
-
-        Solid balance:  feed * x_feed = product * x_product
-        Total balance:  feed = product + water_removed
-
-    Returns (product_flow, water_removed).
-    """
-    check_flow("Feed flow", feed)
-    check_fraction("Feed solid fraction", x_feed)
-    check_fraction("Target product fraction", x_product)
-    if x_feed <= 0:
-        raise ValueError("Feed solid fraction must be above 0, or there is nothing to concentrate.")
-    if x_product <= x_feed:
-        raise ValueError(
-            f"Target product fraction ({x_product}) must be higher than the feed "
-            f"fraction ({x_feed}). Removing water can only concentrate the solution."
-        )
-
-    product = feed * x_feed / x_product
-    water_removed = feed - product
-    return product, water_removed
-
-
-def blend(target_amount, x_target, x_a, x_b):
-    """
-    Mix two stock solutions (A and B) to make a target amount at a
-    target composition. How much of each stock do you need?
-
-    Unknowns: m_a and m_b
-
-        Total balance:      1 * m_a   + 1 * m_b   = target_amount
-        Component balance:  x_a * m_a + x_b * m_b = target_amount * x_target
-
-    Solved with numpy.linalg.solve.
-
-    Returns (m_a, m_b).
-    """
-    check_flow("Target amount", target_amount)
-    check_fraction("Target fraction", x_target)
-    check_fraction("Stock A fraction", x_a)
-    check_fraction("Stock B fraction", x_b)
-    check_between("Target fraction", x_target,
-                  "stock A fraction", x_a, "stock B fraction", x_b)
-
-    A = np.array([[1.0, 1.0],
+def blend(total, x_target, x_a, x_b):
+    check_amount(total)
+    check_fraction(x_target)
+    check_fraction(x_a)
+    check_fraction(x_b)
+    if not min(x_a, x_b) < x_target < max(x_a, x_b):
+        raise ValueError('Target fraction must be between the two stock fractions.')
+    A = np.array([[1, 1],
                   [x_a, x_b]])
-    b = np.array([target_amount,
-                  target_amount * x_target])
+    b = np.array([total, total * x_target])
+    amount_a, amount_b = np.linalg.solve(A, b)
+    return amount_a, amount_b
 
-    m_a, m_b = np.linalg.solve(A, b)
-    return m_a, m_b
+
+def evaporator(feed, x_feed, x_product):
+    check_amount(feed)
+    check_fraction(x_feed)
+    check_fraction(x_product)
+    if not 0 < x_feed < x_product:
+        raise ValueError('Product fraction must be greater than a positive feed fraction.')
+    product = feed * x_feed / x_product
+    return product, feed - product
+
+
+def number(prompt, fraction=False):
+    value = float(input(prompt))
+    if not math.isfinite(value):
+        raise ValueError('Enter a finite number.')
+    if fraction and not 0 <= value <= 1:
+        raise ValueError('Mass fractions must be between 0 and 1.')
+    if not fraction and value <= 0:
+        raise ValueError('Mass or flow must be positive.')
+    return value
+
+
+def read_stream(name, unit='kg/h'):
+    flow = number(f'{name} amount ({unit}): ')
+    x = number(f'{name} component 1 fraction: ', True)
+    return flow, x
+
+
+def show_results(inlets, outlets, unit):
+    # Each stream contains its name, total amount and component 1 fraction.
+    print(f'\n{"Stream":<22}{unit:>12}{"Fraction 1":>14}{"Fraction 2":>14}')
+    for name, flow, x in inlets + outlets:
+        print(f'{name:<22}{flow:>12.2f}{x:>14.3f}{1-x:>14.3f}')
+
+    total_in = sum(s[1] for s in inlets)
+    total_out = sum(s[1] for s in outlets)
+    component_in = sum(s[1] * s[2] for s in inlets)
+    component_out = sum(s[1] * s[2] for s in outlets)
+    print(f'Total mass: {total_in:.2f} in, {total_out:.2f} out')
+    print(f'Component 1: {component_in:.2f} in, {component_out:.2f} out')
+    if math.isclose(total_in, total_out) and math.isclose(component_in, component_out, abs_tol=1e-8):
+        print('Mass balance satisfied.')
+    else:
+        print('Mass balance not satisfied.')
+
+
+def plot_streams(streams, unit):
+    names = [s[0] for s in streams]
+    component1 = [s[1] * s[2] for s in streams]
+    component2 = [s[1] * (1 - s[2]) for s in streams]
+    plt.figure(figsize=(9, 4))
+    plt.bar(names, component1, label='Component 1')
+    plt.bar(names, component2, bottom=component1, label='Component 2')
+    plt.ylabel(unit)
+    plt.title('Mass balance by stream')
+    plt.legend()
+    plt.tight_layout()
+    plt.savefig('mass_balance_chart.png', dpi=150)
+    plt.show()
+    plt.close()
+
+
+def main():
+    while True:
+        print('\n1. Mixer\n2. Separator\n3. Evaporator\n4. Blending\n5. Mixer and separator\nq. Quit')
+        choice = input('Choose a process: ').strip().lower()
+        if choice == 'q':
+            break
+        unit = 'kg/h'
+        try:
+            if choice in ('1', '5'):
+                f1, x1 = read_stream('Stream 1')
+                f2, x2 = read_stream('Stream 2')
+                total, x = mixer(f1, x1, f2, x2)
+                inlets = [('Stream 1', f1, x1), ('Stream 2', f2, x2)]
+                outlets = [('Mixed stream', total, x)]
+                if choice == '5':
+                    show_results(inlets, outlets, unit)
+                    xt = number('Top fraction: ', True)
+                    xb = number('Bottom fraction: ', True)
+                    top, bottom = separator(total, x, xt, xb)
+                    products = [('Top', top, xt), ('Bottom', bottom, xb)]
+                    show_results(outlets, products, unit)
+                    outlets = products
+            elif choice == '2':
+                feed, x = read_stream('Feed')
+                xt = number('Top fraction: ', True)
+                xb = number('Bottom fraction: ', True)
+                top, bottom = separator(feed, x, xt, xb)
+                inlets = [('Feed', feed, x)]
+                outlets = [('Top', top, xt), ('Bottom', bottom, xb)]
+            elif choice == '3':
+                feed, x = read_stream('Feed')
+                xp = number('Target product fraction: ', True)
+                product, solvent = evaporator(feed, x, xp)
+                inlets = [('Feed', feed, x)]
+                outlets = [('Product', product, xp), ('Solvent removed', solvent, 0)]
+            elif choice == '4':
+                unit = 'kg'
+                total, x = read_stream('Target blend', unit)
+                xa = number('Stock A fraction: ', True)
+                xb = number('Stock B fraction: ', True)
+                a, b = blend(total, x, xa, xb)
+                inlets = [('Stock A', a, xa), ('Stock B', b, xb)]
+                outlets = [('Blend', total, x)]
+            else:
+                print('Invalid choice.')
+                continue
+            show_results(inlets, outlets, unit)
+            if input('Show chart? (y/n): ').lower() == 'y':
+                plot_streams(inlets + outlets, unit)
+        except ValueError as error:
+            print('Invalid input:', error)
+
+
+def run_tests():
+    # Mixer calculation
+    a, b = mixer(100, 0.2, 200, 0.5)
+    if abs(a - 300) < 0.05 and abs(b - 0.4) < 0.05:
+        print("Mixer: PASS")
+    else:
+        print("Mixer: FAIL")
+
+    # Evaporator calculation
+    a, b = evaporator(1000, 0.1, 0.25)
+    if abs(a - 400) < 0.05 and abs(b - 600) < 0.05:
+        print("Evaporator: PASS")
+    else:
+        print("Evaporator: FAIL")
+
+    # Blend calculation
+    a, b = blend(500, 0.4, 0.3, 0.7)
+    if abs(a - 375) < 0.05 and abs(b - 125) < 0.05:
+        print("Blend: PASS")
+    else:
+        print("Blend: FAIL")
+
+    # Separator calculation
+    a, b = separator(100, 0.4, 0.95, 0.05)
+    if abs(a - 38.9) < 0.05 and abs(b - 61.1) < 0.05:
+        print("Separator: PASS")
+    else:
+        print("Separator: FAIL")
+
+    try:
+        mixer(-100, 0.2, 200, 0.5)
+        print("Negative mixer amount: FAIL")
+    except ValueError:
+        print("Negative mixer amount: PASS")
+
+    try:
+        mixer(100, 20, 200, 0.5)
+        print("Invalid mixer fraction: FAIL")
+    except ValueError:
+        print("Invalid mixer fraction: PASS")
+
+    try:
+        evaporator(1000, 0.1, 1.5)
+        print("Invalid evaporator fraction: FAIL")
+    except ValueError:
+        print("Invalid evaporator fraction: PASS")
+
+    try:
+        blend(500, 0.8, 0.3, 0.7)
+        print("Invalid blend target: FAIL")
+    except ValueError:
+        print("Invalid blend target: PASS")
+
+
+if __name__ == '__main__':
+    choice = input('Run calculator (1) or tests (2)? ').strip()
+    if choice == '2':
+        run_tests()
+    else:
+        main()
